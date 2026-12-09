@@ -9,7 +9,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: -apple-system, "Hiragino Sans", sans-serif; background: #0f1115; color: #f2f3f5; padding: 16px; padding-bottom: 90px; }
+  body { font-family: -apple-system, "Hiragino Sans", sans-serif; background: #0f1115; color: #f2f3f5; padding: 16px; }
   h1 { font-size: 20px; letter-spacing: 2px; }
   h2 { font-size: 16px; margin: 18px 0 8px; }
   .sub { color: #9aa3af; font-size: 12px; margin-bottom: 12px; }
@@ -22,7 +22,7 @@
   button.ghost { background: #262b36; color: #f2f3f5; }
   button.danger { background: #b3402e; color: #fff; }
   .row { display: flex; gap: 8px; } .row > * { flex: 1; }
-  nav { position: fixed; bottom: 0; left: 0; right: 0; background: #15181f; border-top: 1px solid #2a2f3a; display: flex; overflow-x: auto; }
+  nav { position: sticky; top: 0; z-index: 10; background: #15181f; border: 1px solid #2a2f3a; border-radius: 10px; display: flex; overflow-x: auto; margin-bottom: 12px; }
   nav button { flex: 1; background: none; color: #9aa3af; border-radius: 0; padding: 12px 4px; font-size: 11px; white-space: nowrap; }
   nav button.on { color: #e8b33c; }
   .hidden { display: none; }
@@ -33,27 +33,40 @@
 </head>
 <body>
 
-<div id="entry">
+<div id="auth" class="hidden">
   <h1>ELEVATE</h1>
   <p class="sub">クライアント管理</p>
   <div class="card">
-    <b>トレーナーとして入る</b>
-    <input id="passcode" type="password" placeholder="管理者パスコード">
-    <button id="btnTrainer" style="width:100%">トレーナー入口</button>
-    <p style="margin-top:6px"><small>初回は、入力したパスコードがそのまま登録されるよ</small></p>
+    <b>ログイン</b>
+    <input id="li_email" type="email" placeholder="メールアドレス" autocomplete="email">
+    <input id="li_pw" type="password" placeholder="パスワード" autocomplete="current-password">
+    <button id="btnLogin" style="width:100%">ログイン</button>
   </div>
   <div class="card">
-    <b>クライアントとして入る</b>
-    <select id="clientSelect"><option value="">読み込み中…</option></select>
-    <button id="btnClient" class="ghost" style="width:100%">クライアント入口</button>
+    <b>新規登録（はじめての人）</b>
+    <input id="su_name" placeholder="名前 *" autocomplete="name">
+    <input id="su_email" type="email" placeholder="メールアドレス *" autocomplete="email">
+    <input id="su_pw" type="password" placeholder="パスワード *" autocomplete="new-password">
+    <button id="btnSignup" class="ghost" style="width:100%">登録する</button>
+    <p style="margin-top:6px"><small>クライアントの人は、登録後にトレーナーが情報を紐付けるまで少し待ってね</small></p>
   </div>
+</div>
+
+<div id="waiting" class="hidden">
+  <h1>ELEVATE</h1>
+  <p class="sub">クライアント管理</p>
+  <div class="card">
+    <b>トレーナーの紐付け待ち</b>
+    <p id="waitMsg">アカウントは作れたよ。トレーナーがあなたの情報を紐付けるまで待っててね</p>
+  </div>
+  <button class="logoutBtn ghost" style="width:100%">ログアウト</button>
 </div>
 
 <div id="app" class="hidden">
   <h1>ELEVATE</h1>
-  <p class="sub"><span id="who"></span> ・ <a href="#" id="logout">ログアウト</a></p>
-  <div id="view"></div>
+  <p class="sub"><span id="who"></span> ・ <a href="#" class="logoutBtn">ログアウト</a></p>
   <nav id="tabs"></nav>
+  <div id="view"></div>
 </div>
 
 <script>
@@ -61,70 +74,95 @@ const SUPABASE_URL = "https://jgcupzmsgkowpassnwnc.supabase.co";
 const SUPABASE_KEY = "sb_publishable_VMv5u5E97P_nxxBwhhy-XA_DmOLGiRe";
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
-let role = localStorage.getItem("elevate_role") || "";
-let myClientId = localStorage.getItem("elevate_client") || "";
-let myName = localStorage.getItem("elevate_name") || "";
+let user = null;
+let profile = null;
 let tab = "home";
 let clients = [];
+let allProfiles = [];
 
 const $ = id => document.getElementById(id);
 const esc = s => (s ?? "").toString().replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = t => new Date(t).toLocaleString("ja-JP", { month:"numeric", day:"numeric", hour:"2-digit", minute:"2-digit" });
+const todayStr = () => new Date().toISOString().slice(0, 10);
+const isTrainer = () => !!profile && profile.role === "trainer";
+const myName = () => (profile && (profile.name || profile.email)) || "";
 
-async function loadClients() {
-  const { data } = await sb.from("clients").select("*").order("created_at");
-  clients = data || [];
-  $("clientSelect").innerHTML = clients.length
-    ? clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")
-    : '<option value="">（まだ登録なし）</option>';
+function showOnly(which) {
+  ["auth", "waiting", "app"].forEach(id => $(id).classList.toggle("hidden", id !== which));
+}
+function showWaiting(msg) {
+  if (msg) $("waitMsg").textContent = msg;
+  showOnly("waiting");
 }
 
-$("btnTrainer").onclick = async () => {
-  const code = $("passcode").value.trim();
-  if (!code) return alert("パスコード入れて");
-  const { data } = await sb.from("settings").select("*").eq("key", "trainer_passcode").maybeSingle();
-  if (!data) {
-    await sb.from("settings").insert({ key: "trainer_passcode", value: code });
-  } else if (data.value !== code) {
-    return alert("パスコード違うよ");
-  }
-  role = "trainer"; myName = "トレーナー";
-  localStorage.setItem("elevate_role", role); localStorage.setItem("elevate_name", myName);
-  enter();
+document.querySelectorAll(".logoutBtn").forEach(b => b.onclick = async e => {
+  e.preventDefault();
+  const { error } = await sb.auth.signOut();
+  if (error) alert("ログアウトでエラー：" + error.message);
+  location.reload();
+});
+
+$("btnLogin").onclick = async () => {
+  const email = $("li_email").value.trim(), pw = $("li_pw").value;
+  if (!email || !pw) return alert("メールとパスワード入れて");
+  const { error } = await sb.auth.signInWithPassword({ email, password: pw });
+  if (error) return alert("ログインできなかった：" + error.message);
+  boot();
 };
 
-$("btnClient").onclick = () => {
-  const id = $("clientSelect").value;
-  if (!id) return alert("クライアントがまだ登録されてないよ");
-  role = "client"; myClientId = id;
-  myName = (clients.find(c => c.id === id) || {}).name || "クライアント";
-  localStorage.setItem("elevate_role", role); localStorage.setItem("elevate_client", id); localStorage.setItem("elevate_name", myName);
-  enter();
+$("btnSignup").onclick = async () => {
+  const name = $("su_name").value.trim(), email = $("su_email").value.trim(), pw = $("su_pw").value;
+  if (!name || !email || !pw) return alert("名前・メール・パスワード全部入れて");
+  const { data, error } = await sb.auth.signUp({ email, password: pw, options: { data: { name } } });
+  if (error) return alert("登録できなかった：" + error.message);
+  if (!data.session) return alert("登録はできたけどログイン状態になってないよ。Supabaseのメール確認設定がONかも（SETUP.md参照）。確認してからログインしてね");
+  boot();
 };
 
-$("logout").onclick = e => { e.preventDefault(); localStorage.clear(); location.reload(); };
+async function boot() {
+  const { data: { session }, error } = await sb.auth.getSession();
+  if (error) alert("セッション確認でエラー：" + error.message);
+  if (!session) { showOnly("auth"); return; }
+  user = session.user;
+  const { data, error: e2 } = await sb.from("profiles").select("*").eq("id", user.id).maybeSingle();
+  if (e2) { alert("プロフィール取得でエラー：" + e2.message); showOnly("auth"); return; }
+  if (!data) { showWaiting("プロフィールがまだ作られてないみたい。少し待ってから開き直してみて"); return; }
+  profile = data;
+  if (profile.role === "client" && !profile.client_id) { showWaiting(); return; }
+  enterApp();
+}
 
-function enter() {
-  $("entry").classList.add("hidden"); $("app").classList.remove("hidden");
-  $("who").textContent = role === "trainer" ? "トレーナー" : myName;
-  const tabs = role === "trainer"
-    ? [["home","ホーム"],["clients","クライアント"],["chat","メッセージ"],["videos","動画"],["records","記録"],["bookings","予約"],["community","コミュニティ"]]
-    : [["home","ホーム"],["chat","メッセージ"],["videos","動画"],["records","記録"],["bookings","予約"],["community","コミュニティ"]];
+async function loadClients() {
+  const { data, error } = await sb.from("clients").select("*").order("created_at");
+  if (error) { alert("クライアント取得でエラー：" + error.message); clients = []; return; }
+  clients = data || [];
+}
+
+function enterApp() {
+  showOnly("app");
+  $("who").textContent = myName() + "（" + (isTrainer() ? "トレーナー" : "クライアント") + "）";
+  const tabs = isTrainer()
+    ? [["home","ホーム"],["clients","クライアント"],["chat","メッセージ"],["videos","動画"],["records","記録"],["bookings","予約"],["community","コミュニティ"],["admin","管理"]]
+    : [["home","ホーム"],["chat","メッセージ"],["videos","動画"],["records","記録・メモ"],["bookings","予約"],["community","コミュニティ"]];
+  if (!tabs.some(([k]) => k === tab)) tab = "home";
   $("tabs").innerHTML = tabs.map(([k, label]) => `<button data-t="${k}" class="${tab===k?"on":""}">${label}</button>`).join("");
-  $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.t; enter(); });
+  $("tabs").querySelectorAll("button").forEach(b => b.onclick = () => { tab = b.dataset.t; enterApp(); });
   render();
 }
 
 async function render() {
   const v = $("view"); v.innerHTML = "読み込み中…";
   if (tab === "home") {
-    const today = new Date().toISOString();
-    const { data: bk } = await sb.from("bookings").select("*, clients(name)").gte("start_at", today).order("start_at").limit(5);
+    let q = sb.from("bookings").select("*, clients(name)").gte("start_at", new Date().toISOString()).order("start_at").limit(5);
+    if (!isTrainer()) q = q.eq("client_id", profile.client_id);
+    const { data: bk, error } = await q;
+    if (error) { v.innerHTML = `<div class="card"><p>読み込めなかった</p></div>`; alert("予約取得でエラー：" + error.message); return; }
     v.innerHTML = `<h2>直近の予約</h2>` + ((bk && bk.length) ? bk.map(b =>
-      `<div class="card"><b>${esc(b.title)}</b><p>${fmt(b.start_at)} ・ ${esc(b.clients?.name || "")}</p>${b.meet_url ? `<p><a href="${esc(b.meet_url)}" target="_blank">Meetリンク</a></p>` : ""}</div>`).join("")
+      `<div class="card"><b>${esc(b.title)}</b><p>${fmt(b.start_at)}${isTrainer() ? " ・ " + esc(b.clients?.name || "") : ""}</p>${b.meet_url ? `<p><a href="${esc(b.meet_url)}" target="_blank">Meetリンク</a></p>` : ""}</div>`).join("")
       : `<div class="card"><p>予約はまだないよ</p></div>`);
   }
   if (tab === "clients") {
+    if (!isTrainer()) { tab = "home"; return render(); }
     await loadClients();
     v.innerHTML = `<h2>クライアント追加</h2>
       <input id="c_name" placeholder="名前 *">
@@ -136,114 +174,204 @@ async function render() {
       <input id="c_lifestyle" placeholder="生活習慣">
       <textarea id="c_memo" placeholder="メモ"></textarea>
       <button id="c_add" style="width:100%">追加する</button>
+      <p class="sub" style="margin-top:6px">メールは本人のアカウント登録と同じものにしておくと、「管理」タブでの紐付けが楽だよ</p>
       <h2>一覧</h2>` + (clients.map(c =>
       `<div class="card"><b>${esc(c.name)}</b>
        <p>目標：${esc(c.goal)}\n怪我歴：${esc(c.injury)}／持病：${esc(c.medical)}\n${esc(c.phone)} ${esc(c.email)}\n${esc(c.memo)}</p>
        <button class="danger" data-del="${c.id}">削除</button></div>`).join("") || `<div class="card"><p>まだいないよ</p></div>`);
     $("c_add").onclick = async () => {
       const name = $("c_name").value.trim(); if (!name) return alert("名前入れて");
-      await sb.from("clients").insert({ name, phone: $("c_phone").value, email: $("c_email").value, goal: $("c_goal").value, height: $("c_height").value, weight: $("c_weight").value, injury: $("c_injury").value, medical: $("c_medical").value, lifestyle: $("c_lifestyle").value, memo: $("c_memo").value });
+      const { error } = await sb.from("clients").insert({ name, phone: $("c_phone").value, email: $("c_email").value, goal: $("c_goal").value, height: $("c_height").value, weight: $("c_weight").value, injury: $("c_injury").value, medical: $("c_medical").value, lifestyle: $("c_lifestyle").value, memo: $("c_memo").value });
+      if (error) return alert("追加できなかった：" + error.message);
       render();
     };
-    v.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { if (confirm("削除する？")) { await sb.from("clients").delete().eq("id", b.dataset.del); render(); } });
+    v.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+      if (!confirm("削除する？")) return;
+      const { error } = await sb.from("clients").delete().eq("id", b.dataset.del);
+      if (error) return alert("削除できなかった：" + error.message);
+      render();
+    });
   }
   if (tab === "chat") {
-    await loadClients();
-    const list = role === "trainer" ? clients : clients.filter(c => c.id === myClientId);
-    v.innerHTML = `<h2>メッセージ</h2>` + (role === "trainer"
-      ? `<select id="m_client">${list.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>` : "")
+    if (isTrainer()) await loadClients();
+    v.innerHTML = `<h2>メッセージ</h2>` + (isTrainer()
+      ? (clients.length ? `<select id="m_client">${clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>` : `<div class="card"><p>クライアントがまだいないよ</p></div>`)
+      : "")
       + `<div id="msgs"></div>
          <div class="row"><input id="m_body" placeholder="メッセージ"><button id="m_send">送信</button></div>`;
-    const cid = () => role === "trainer" ? $("m_client").value : myClientId;
+    const cid = () => isTrainer() ? ($("m_client") ? $("m_client").value : "") : profile.client_id;
     async function loadMsgs() {
-      if (!cid()) { $("msgs").innerHTML = `<div class="card"><p>相手がいないよ</p></div>`; return; }
-      const { data } = await sb.from("messages").select("*").eq("client_id", cid()).order("created_at");
+      if (!cid()) { $("msgs").innerHTML = ""; return; }
+      const { data, error } = await sb.from("messages").select("*").eq("client_id", cid()).order("created_at");
+      if (error) { alert("メッセージ取得でエラー：" + error.message); return; }
       $("msgs").innerHTML = (data || []).map(m =>
-        `<div class="card msg ${m.sender === myName || (role==="trainer" && m.sender==="トレーナー") ? "me" : ""}"><b>${esc(m.sender)}</b><p>${esc(m.body)}</p><small>${fmt(m.created_at)}</small></div>`).join("");
+        `<div class="card msg ${m.sender === myName() ? "me" : ""}"><b>${esc(m.sender)}</b><p>${esc(m.body)}</p><small>${fmt(m.created_at)}</small></div>`).join("");
     }
-    if (role === "trainer") $("m_client").onchange = loadMsgs;
+    if (isTrainer() && $("m_client")) $("m_client").onchange = loadMsgs;
     $("m_send").onclick = async () => {
       const body = $("m_body").value.trim(); if (!body || !cid()) return;
-      await sb.from("messages").insert({ client_id: cid(), sender: role === "trainer" ? "トレーナー" : myName, body });
+      const { error } = await sb.from("messages").insert({ client_id: cid(), sender: myName(), body });
+      if (error) return alert("送信できなかった：" + error.message);
       $("m_body").value = ""; loadMsgs();
     };
     loadMsgs();
   }
   if (tab === "videos") {
-    const { data } = await sb.from("videos").select("*").order("created_at", { ascending: false });
+    const { data, error } = await sb.from("videos").select("*").order("created_at", { ascending: false });
+    if (error) { v.innerHTML = `<div class="card"><p>読み込めなかった</p></div>`; alert("動画取得でエラー：" + error.message); return; }
     const embed = u => u.includes("youtube.com/watch") ? "https://www.youtube.com/embed/" + new URL(u).searchParams.get("v")
       : u.includes("youtu.be/") ? "https://www.youtube.com/embed/" + u.split("youtu.be/")[1].split(/[?&]/)[0]
       : u.includes("drive.google.com") ? u.replace(/\/view.*/, "/preview") : u;
-    v.innerHTML = (role === "trainer" ? `<h2>動画を追加</h2>
+    v.innerHTML = (isTrainer() ? `<h2>動画を追加</h2>
       <input id="vd_title" placeholder="タイトル *">
       <input id="vd_url" placeholder="YouTube限定公開 or DriveのURL *">
       <input id="vd_desc" placeholder="説明">
       <button id="vd_add" style="width:100%">追加する</button>` : "")
       + `<h2>動画ライブラリ</h2>` + ((data || []).map(x =>
       `<div class="card"><b>${esc(x.title)}</b><iframe src="${esc(embed(x.url))}" allowfullscreen></iframe><p>${esc(x.description)}</p></div>`).join("") || `<div class="card"><p>動画はまだないよ</p></div>`);
-    if (role === "trainer") $("vd_add").onclick = async () => {
+    if (isTrainer()) $("vd_add").onclick = async () => {
       if (!$("vd_title").value.trim() || !$("vd_url").value.trim()) return alert("タイトルとURL入れて");
-      await sb.from("videos").insert({ title: $("vd_title").value, url: $("vd_url").value, description: $("vd_desc").value });
+      const { error } = await sb.from("videos").insert({ title: $("vd_title").value, url: $("vd_url").value, description: $("vd_desc").value });
+      if (error) return alert("追加できなかった：" + error.message);
       render();
     };
   }
   if (tab === "records") {
-    await loadClients();
-    let q = sb.from("training_records").select("*, clients(name)").order("date", { ascending: false });
-    if (role === "client") q = q.eq("client_id", myClientId);
-    const { data } = await q;
-    v.innerHTML = `<h2>トレーニング記録を追加</h2>
-      ${role === "trainer" ? `<select id="r_client">${clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>` : ""}
-      <input id="r_date" type="date" value="${new Date().toISOString().slice(0,10)}">
-      <textarea id="r_menu" placeholder="実施メニュー"></textarea>
-      <div class="row"><input id="r_cond" placeholder="コンディション"><input id="r_weight" type="number" step="0.1" placeholder="体重kg"></div>
-      <input id="r_memo" placeholder="メモ">
-      <button id="r_add" style="width:100%">記録する</button>
-      <h2>記録一覧</h2>` + ((data || []).map(r =>
-      `<div class="card"><b>${esc(r.date)} ・ ${esc(r.clients?.name || "")}</b><p>${esc(r.menu)}\n体調：${esc(r.condition)}／体重：${r.weight ?? "-"}kg\n${esc(r.memo)}</p></div>`).join("") || `<div class="card"><p>記録はまだないよ</p></div>`);
-    $("r_add").onclick = async () => {
-      const cid = role === "trainer" ? $("r_client").value : myClientId;
-      if (!cid) return alert("クライアント選んで");
-      await sb.from("training_records").insert({ client_id: cid, date: $("r_date").value, menu: $("r_menu").value, condition: $("r_cond").value, weight: $("r_weight").value || null, memo: $("r_memo").value });
-      render();
-    };
+    if (isTrainer()) {
+      await loadClients();
+      const { data, error } = await sb.from("training_records").select("*, clients(name)").order("date", { ascending: false });
+      if (error) { v.innerHTML = `<div class="card"><p>読み込めなかった</p></div>`; alert("記録取得でエラー：" + error.message); return; }
+      v.innerHTML = `<h2>トレーニング記録を追加</h2>
+        <select id="r_client">${clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>
+        <input id="r_date" type="date" value="${todayStr()}">
+        <textarea id="r_menu" placeholder="実施メニュー"></textarea>
+        <div class="row"><input id="r_cond" placeholder="コンディション"><input id="r_weight" type="number" step="0.1" placeholder="体重kg"></div>
+        <input id="r_memo" placeholder="メモ">
+        <button id="r_add" style="width:100%">記録する</button>
+        <h2>記録一覧</h2>` + ((data || []).map(r =>
+        `<div class="card"><b>${esc(r.date)} ・ ${esc(r.clients?.name || "")}</b><p>${esc(r.menu)}\n体調：${esc(r.condition)}／体重：${r.weight ?? "-"}kg\n${esc(r.memo)}</p></div>`).join("") || `<div class="card"><p>記録はまだないよ</p></div>`);
+      $("r_add").onclick = async () => {
+        const cid = $("r_client").value;
+        if (!cid) return alert("クライアント選んで");
+        const { error } = await sb.from("training_records").insert({ client_id: cid, date: $("r_date").value, menu: $("r_menu").value, condition: $("r_cond").value, weight: $("r_weight").value === "" ? null : Number($("r_weight").value), memo: $("r_memo").value });
+        if (error) return alert("記録できなかった：" + error.message);
+        render();
+      };
+    } else {
+      const { data, error } = await sb.from("training_records").select("*").eq("client_id", profile.client_id).order("date", { ascending: false });
+      if (error) { v.innerHTML = `<div class="card"><p>読み込めなかった</p></div>`; alert("記録取得でエラー：" + error.message); return; }
+      v.innerHTML = `<h2>メモを追加</h2>
+        <input id="r_date" type="date" value="${todayStr()}">
+        <textarea id="r_menu" placeholder="今日のメモ・実施したこと"></textarea>
+        <button id="r_add" style="width:100%">メモを残す</button>
+        <h2>自分の記録</h2>` + ((data || []).map(r =>
+        `<div class="card"><b>${esc(r.date)}</b><p>${esc(r.menu)}${r.condition ? "\n体調：" + esc(r.condition) : ""}${r.weight != null ? "／体重：" + r.weight + "kg" : ""}${r.memo ? "\n" + esc(r.memo) : ""}</p></div>`).join("") || `<div class="card"><p>記録はまだないよ</p></div>`);
+      $("r_add").onclick = async () => {
+        const menu = $("r_menu").value.trim(); if (!menu) return alert("メモ入れて");
+        const { error } = await sb.from("training_records").insert({ client_id: profile.client_id, date: $("r_date").value, menu });
+        if (error) return alert("記録できなかった：" + error.message);
+        render();
+      };
+    }
   }
   if (tab === "bookings") {
-    await loadClients();
+    if (isTrainer()) await loadClients();
     let q = sb.from("bookings").select("*, clients(name)").order("start_at");
-    if (role === "client") q = q.eq("client_id", myClientId);
-    const { data } = await q;
+    if (!isTrainer()) q = q.eq("client_id", profile.client_id);
+    const { data, error } = await q;
+    if (error) { v.innerHTML = `<div class="card"><p>読み込めなかった</p></div>`; alert("予約取得でエラー：" + error.message); return; }
     v.innerHTML = `<h2>予約を追加</h2>
-      ${role === "trainer" ? `<select id="b_client">${clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>` : ""}
+      ${isTrainer() ? `<select id="b_client">${clients.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select>` : ""}
       <input id="b_title" placeholder="内容（例：オンラインセッション）*">
       <input id="b_start" type="datetime-local">
-      <input id="b_meet" placeholder="Google Meetリンク">
+      <input id="b_meet" placeholder="Google Meetリンク（任意）">
       <button id="b_add" style="width:100%">予約する</button>
       <h2>予約一覧</h2>` + ((data || []).map(b =>
-      `<div class="card"><b>${esc(b.title)}</b><p>${fmt(b.start_at)} ・ ${esc(b.clients?.name || "")}</p>${b.meet_url ? `<p><a href="${esc(b.meet_url)}" target="_blank">Meetリンク</a></p>` : ""}</div>`).join("") || `<div class="card"><p>予約はまだないよ</p></div>`);
+      `<div class="card"><b>${esc(b.title)}</b><p>${fmt(b.start_at)}${isTrainer() ? " ・ " + esc(b.clients?.name || "") : ""}</p>${b.meet_url ? `<p><a href="${esc(b.meet_url)}" target="_blank">Meetリンク</a></p>` : ""}${!isTrainer() ? `<button class="danger" data-bdel="${b.id}" style="margin-top:6px">この予約を取り消す</button>` : ""}</div>`).join("") || `<div class="card"><p>予約はまだないよ</p></div>`);
+    v.querySelectorAll("[data-bdel]").forEach(b => b.onclick = async () => {
+      if (!confirm("この予約を取り消す？")) return;
+      const { error } = await sb.from("bookings").delete().eq("id", b.dataset.bdel);
+      if (error) return alert("取り消せなかった：" + error.message);
+      render();
+    });
     $("b_add").onclick = async () => {
-      const cid = role === "trainer" ? $("b_client").value : myClientId;
-      if (!cid || !$("b_title").value.trim() || !$("b_start").value) return alert("クライアント・内容・日時入れて");
-      await sb.from("bookings").insert({ client_id: cid, title: $("b_title").value, start_at: new Date($("b_start").value).toISOString(), meet_url: $("b_meet").value });
+      const cid = isTrainer() ? $("b_client").value : profile.client_id;
+      if (!cid || !$("b_title").value.trim() || !$("b_start").value) return alert("内容と日時入れて");
+      const { error } = await sb.from("bookings").insert({ client_id: cid, title: $("b_title").value, start_at: new Date($("b_start").value).toISOString(), meet_url: $("b_meet").value });
+      if (error) return alert("予約できなかった：" + error.message);
       render();
     };
   }
   if (tab === "community") {
-    const { data } = await sb.from("posts").select("*").order("created_at", { ascending: false });
+    const { data, error } = await sb.from("posts").select("*").order("created_at", { ascending: false });
+    if (error) { v.innerHTML = `<div class="card"><p>読み込めなかった</p></div>`; alert("投稿取得でエラー：" + error.message); return; }
     v.innerHTML = `<h2>コミュニティ</h2>
       <textarea id="p_body" placeholder="投稿する"></textarea>
       <button id="p_add" style="width:100%">投稿</button>
       <div style="height:10px"></div>` + ((data || []).map(p =>
-      `<div class="card"><b>${esc(p.author)}</b><p>${esc(p.body)}</p><small>${fmt(p.created_at)}</small></div>`).join("") || `<div class="card"><p>投稿はまだないよ</p></div>`);
+      `<div class="card"><b>${esc(p.author)}</b><p>${esc(p.body)}</p><small>${fmt(p.created_at)}</small>${(p.author_id === user.id || isTrainer()) ? `<br><button class="danger" data-pdel="${p.id}" style="margin-top:6px">削除</button>` : ""}</div>`).join("") || `<div class="card"><p>投稿はまだないよ</p></div>`);
     $("p_add").onclick = async () => {
       const body = $("p_body").value.trim(); if (!body) return;
-      await sb.from("posts").insert({ author: myName, body });
+      const { error } = await sb.from("posts").insert({ author: myName(), author_id: user.id, body });
+      if (error) return alert("投稿できなかった：" + error.message);
       render();
     };
+    v.querySelectorAll("[data-pdel]").forEach(b => b.onclick = async () => {
+      if (!confirm("この投稿を削除する？")) return;
+      const { error } = await sb.from("posts").delete().eq("id", b.dataset.pdel);
+      if (error) return alert("削除できなかった：" + error.message);
+      render();
+    });
+  }
+  if (tab === "admin") {
+    if (!isTrainer()) { tab = "home"; return render(); }
+    await loadClients();
+    const { data, error } = await sb.from("profiles").select("*").order("created_at");
+    if (error) { v.innerHTML = `<div class="card"><p>読み込めなかった</p></div>`; alert("ユーザー取得でエラー：" + error.message); return; }
+    allProfiles = data || [];
+    const clientName = id => (clients.find(c => c.id === id) || {}).name || "";
+    v.innerHTML = `<h2>自分の表示名</h2>
+      <div class="row"><input id="a_myname" value="${esc(profile.name || "")}"><button id="a_save_name">変更</button></div>
+      <h2>ユーザー管理</h2>
+      <p class="sub">未紐付けのクライアントは、ここでクライアントレコードと紐付けるまでアプリを使えないよ</p>` + allProfiles.map(p =>
+      `<div class="card"><b>${esc(p.name || "（名前なし）")}</b>
+       <p>${esc(p.email)}\n役割：${p.role === "trainer" ? "トレーナー" : "クライアント"}${p.role === "client" ? "\n紐付け：" + (p.client_id ? esc(clientName(p.client_id)) : "未紐付け") : ""}</p>
+       <div class="row">
+         <button class="ghost" data-role="${p.id}">${p.role === "trainer" ? "クライアントに戻す" : "トレーナーに昇格"}</button>
+         ${p.role === "client" && p.client_id ? `<button class="ghost" data-unlink="${p.id}">紐付け解除</button>` : ""}
+       </div>
+       ${p.role === "client" && clients.length ? `<div class="row" style="margin-top:8px"><select id="link_${p.id}">${clients.map(c => `<option value="${c.id}"${c.id === p.client_id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}</select><button data-link="${p.id}">紐付ける</button></div>` : ""}
+      </div>`).join("");
+    $("a_save_name").onclick = async () => {
+      const name = $("a_myname").value.trim(); if (!name) return alert("名前入れて");
+      const { error } = await sb.from("profiles").update({ name }).eq("id", user.id);
+      if (error) return alert("変更できなかった：" + error.message);
+      profile.name = name; enterApp();
+    };
+    v.querySelectorAll("[data-role]").forEach(b => b.onclick = async () => {
+      const target = allProfiles.find(p => p.id === b.dataset.role); if (!target) return;
+      const next = target.role === "trainer" ? "client" : "trainer";
+      if (!confirm((target.name || target.email) + " を" + (next === "trainer" ? "トレーナーに昇格" : "クライアントに戻す") + "する？")) return;
+      const { error } = await sb.from("profiles").update({ role: next }).eq("id", target.id);
+      if (error) return alert("変更できなかった：" + error.message);
+      if (target.id === user.id) boot(); else render();
+    });
+    v.querySelectorAll("[data-link]").forEach(b => b.onclick = async () => {
+      const sel = $("link_" + b.dataset.link); if (!sel || !sel.value) return;
+      const { error } = await sb.from("profiles").update({ client_id: sel.value }).eq("id", b.dataset.link);
+      if (error) return alert("紐付けできなかった：" + error.message);
+      render();
+    });
+    v.querySelectorAll("[data-unlink]").forEach(b => b.onclick = async () => {
+      if (!confirm("紐付けを解除する？（解除された人はアプリを使えなくなるよ）")) return;
+      const { error } = await sb.from("profiles").update({ client_id: null }).eq("id", b.dataset.unlink);
+      if (error) return alert("解除できなかった：" + error.message);
+      render();
+    });
   }
 }
 
-loadClients().then(() => { if (role) enter(); });
+boot();
 </script>
 </body>
 </html>
